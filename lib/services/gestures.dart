@@ -69,7 +69,9 @@ abstract final class Gestures {
 
   /// Whether [code] is something [recognize] can return.
   static bool valid(String code) =>
-      code.isNotEmpty && code.length <= maxStrokes && RegExp(r'^[UDLR]+$').hasMatch(code) && !_repeats(code);
+      code.isNotEmpty && code.length <= maxStrokes && _letters.hasMatch(code) && !_repeats(code);
+
+  static final _letters = RegExp(r'^[UDLR]+$');
 
   static bool _repeats(String code) {
     for (var i = 1; i < code.length; i++) {

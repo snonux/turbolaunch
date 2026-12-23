@@ -372,6 +372,24 @@ void main() {
     expect(next.apps.map((a) => a.label), ['Calendar', 'Notes', 'Weather']);
   });
 
+  test('bar apps past the slots a narrower grid has sit on the grid until the room is back', () async {
+    final maps = c.apps.firstWhere((a) => a.label == 'maps');
+    final music = c.apps.firstWhere((a) => a.label == 'Music');
+    final notes = c.apps.firstWhere((a) => a.label == 'Notes');
+    c.setAutoGridSize(2, 3);
+    for (final a in [maps, music, notes]) {
+      expect(c.addToQuickBar(a), isTrue);
+      await c.launch(a);
+    }
+    expect(c.grid.values, isNot(contains(notes)));
+    c.setAutoGridSize(2, 2);
+    expect(c.quickBar.length, 3, reason: 'the bar keeps all three');
+    expect(c.grid.values, contains(notes), reason: 'the app without a slot is not lost');
+    expect(c.grid.values, isNot(contains(maps)));
+    c.setAutoGridSize(2, 3);
+    expect(c.grid.values, isNot(contains(notes)));
+  });
+
   test('a burst of package changes lists the apps once more, not once per change', () async {
     final before = source.listCalls;
     final refreshed = c.refresh();

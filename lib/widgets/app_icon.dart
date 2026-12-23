@@ -24,7 +24,14 @@ class IconCache extends ChangeNotifier {
   Future<Uint8List?> get(AppEntry app) => _icons.putIfAbsent(app.key, () async {
     final had = _loaded.containsKey(app.key);
     final old = _loaded[app.key];
-    final bytes = await source.icon(app);
+    Uint8List? bytes;
+    try {
+      bytes = await source.icon(app);
+    } catch (_) {
+      // A platform error draws the icon there was, or the letter tile,
+      // instead of leaving a failed future that every build would hit.
+      bytes = null;
+    }
     // The same icon keeps its bytes object, so the image is not decoded
     // again; a failed fetch keeps the icon there was.
     if (had && (bytes == null || _same(old, bytes))) return old;

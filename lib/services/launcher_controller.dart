@@ -361,12 +361,18 @@ class LauncherController extends ChangeNotifier {
 
   bool get quickBarFull => _bar.length >= quickBarSlots;
 
+  /// The bar entries that have a slot. With fewer columns than the bar has
+  /// apps (the screen turned, or a column override lowered), the rest keep
+  /// their place in the bar for when the room comes back, but meanwhile sit
+  /// on the grid rather than vanishing from both.
+  Iterable<String> get _shownBar => _bar.length <= quickBarSlots ? _bar : _bar.take(quickBarSlots);
+
   /// Apps the grid leaves out: removed from home, hidden, or in the bar.
   Set<String> get _offGrid => {
     ..._excluded,
     ..._hidden,
     if (_settings.quickBar)
-      for (final k in _bar) _barLocal(k),
+      for (final k in _shownBar) _barLocal(k),
   };
   bool isOnHome(AppEntry a) => _slots.containsValue(a.key);
 
@@ -608,7 +614,7 @@ class LauncherController extends ChangeNotifier {
   /// Launch counts with each app's cell, most-launched first; for the stats screen.
   List<AppStat> get stats {
     final cells = {for (final e in _slots.entries) e.value: e.key};
-    final bar = _settings.quickBar ? {for (final k in _bar) _barLocal(k)} : const <String>{};
+    final bar = _settings.quickBar ? {for (final k in _shownBar) _barLocal(k)} : const <String>{};
     final counts = totals;
     return [
       for (final a in _apps)
@@ -718,7 +724,7 @@ class LauncherController extends ChangeNotifier {
     String local(String syncKey) => _localKeys[syncKey] ?? syncKey;
     // Apps in the bar stay out of the grid, also where another phone that
     // has not synced the bar yet still shows them in a cell.
-    final inBar = _settings.quickBar ? {for (final k in _bar) _syncKeyOf(k)} : const <String>{};
+    final inBar = _settings.quickBar ? {for (final k in _shownBar) _syncKeyOf(k)} : const <String>{};
     final shared = _remote.isEmpty
         ? const <Cell, String>{}
         : {
@@ -1073,6 +1079,17 @@ class LauncherController extends ChangeNotifier {
     }
   }
 
+  /// How long one request to the bucket may take. The S3 client sets no
+  /// timeout of its own, so a server that accepts the connection and never
+  /// answers would hold the sync (and a "Sync now" waiting behind it) for
+  /// as long as the socket lives.
+  static const syncRequestTimeout = Duration(seconds: 30);
+
+  static Future<T> _net<T>(Future<T> request) => request.timeout(
+    syncRequestTimeout,
+    onTimeout: () => throw const SyncException('Sync failed: the server did not answer within 30 seconds.'),
+  );
+
   static String _describe(Object e) {
     final text = e.toString().replaceFirst(RegExp(r'^\w*(Exception|Error): '), '');
     return text.length > 200 ? '${text.substring(0, 200)}…' : text;
@@ -1122,13 +1139,13 @@ class LauncherController extends ChangeNotifier {
     );
     final own = '$syncPrefix$device.json';
     final before = mine();
-    await client.putObject(own, utf8.encode(before.encode()));
+    await _net(client.putObject(own, utf8.encode(before.encode())));
     // The other phones' files are fetched at once, not one after another,
     // so a sync takes one round trip for them however many phones there are.
     Future<DeviceSync?> fetch(String key) async {
       final List<int> bytes;
       try {
-        bytes = await client.getObject(key);
+        bytes = await _net(client.getObject(key));
       } catch (e) {
         if (isMissingObjectError(e)) return null;
         rethrow;
@@ -1138,7 +1155,7 @@ class LauncherController extends ChangeNotifier {
     }
 
     final keys = [
-      for (final key in await client.listKeys(prefix: syncPrefix))
+      for (final key in await _net(client.listKeys(prefix: syncPrefix)))
         if (key != own && key.endsWith('.json')) key,
     ];
     final remote = [for (final d in await Future.wait(keys.map(fetch))) ?d];
@@ -1160,7 +1177,7 @@ class LauncherController extends ChangeNotifier {
     // The others should see the grid this phone took over or arranged at once.
     final after = mine();
     if (adopted || bar != null || !mapEquals(after.cells, before.cells)) {
-      await client.putObject(own, utf8.encode(after.encode()));
+      await _net(client.putObject(own, utf8.encode(after.encode())));
     }
   }
 
@@ -1233,7 +1250,8 @@ class LauncherController extends ChangeNotifier {
   void _onEvent(AppSourceEvent event) {
     switch (event) {
       case AppSourceEvent.packagesChanged:
-        refresh();
+        // A failed listing keeps the list there was; the next change lists again.
+        refresh().catchError((Object _) {});
       case AppSourceEvent.homePressed || AppSourceEvent.homeReturned:
         _query = '';
         homePresses++;

@@ -153,7 +153,9 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'bar-add':
         _c.addToQuickBar(app);
       case 'bar-remove':
-        _c.removeFromQuickBar(_c.quickBar.firstWhere((i) => i.app?.key == app.key).key);
+        // The bar may have changed while the menu was open (a sync, say).
+        final item = _c.quickBar.where((i) => i.app?.key == app.key).firstOrNull;
+        if (item != null) _c.removeFromQuickBar(item.key);
       case 'hide':
         _c.setHidden(app, true);
       case 'unhide':

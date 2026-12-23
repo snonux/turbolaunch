@@ -127,4 +127,17 @@ void main() {
     await cache.get(maps);
     expect(source.fetches, 2);
   });
+
+  test('a package change fetches only the changed packages\' icons again', () async {
+    const notes = AppEntry(key: 'org.example.notes/org.example.notes.Main#0', label: 'Notes');
+    await cache.get(maps);
+    await cache.get(notes);
+    expect(source.fetches, 2);
+    cache.stale({'org.example.notes'});
+    cache.loaded(maps);
+    cache.loaded(notes);
+    await cache.get(maps);
+    await cache.get(notes);
+    expect(source.fetches, 3, reason: 'Maps did not change, so it is not fetched again');
+  });
 }

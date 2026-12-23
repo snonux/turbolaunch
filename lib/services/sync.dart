@@ -330,17 +330,29 @@ Map<Cell, String> sharedCells(Iterable<DeviceSync> remote, int rows) {
 /// The name of the app with [syncKey], as the busiest phone that has it in a
 /// cell calls it; else made up from the key (`org.maps/org.maps.Main` gives
 /// `maps`), for files from before ghosts.
-String ghostLabel(Iterable<DeviceSync> remote, String syncKey) {
+String ghostLabel(Iterable<DeviceSync> remote, String syncKey) => ghostLabels(remote)(syncKey);
+
+/// [ghostLabel] for many keys: the phones are ranked and their labels merged
+/// once, so each key is a single lookup.
+String Function(String syncKey) ghostLabels(Iterable<DeviceSync> remote) {
+  final labels = <String, String>{};
   for (final d in remote.toList()..sort(byLaunches)) {
-    final label = d.labels[syncKey];
-    if (label != null) return label;
+    for (final e in d.labels.entries) {
+      labels.putIfAbsent(e.key, () => e.value);
+    }
   }
-  if (syncKey.startsWith('pair:')) {
-    final parts = syncKey.substring(5).split('|');
-    if (parts.length == 2) return '${ghostLabel(remote, parts[0])} | ${ghostLabel(remote, parts[1])}';
+  String label(String syncKey) {
+    final known = labels[syncKey];
+    if (known != null) return known;
+    if (syncKey.startsWith('pair:')) {
+      final parts = syncKey.substring(5).split('|');
+      if (parts.length == 2) return '${label(parts[0])} | ${label(parts[1])}';
+    }
+    final hash = syncKey.lastIndexOf('#');
+    final base = hash < 0 ? syncKey : syncKey.substring(0, hash);
+    final package = base.split('/').first;
+    return package.substring(package.lastIndexOf('.') + 1);
   }
-  final hash = syncKey.lastIndexOf('#');
-  final base = hash < 0 ? syncKey : syncKey.substring(0, hash);
-  final package = base.split('/').first;
-  return package.substring(package.lastIndexOf('.') + 1);
+
+  return label;
 }

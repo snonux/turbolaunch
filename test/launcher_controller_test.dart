@@ -372,6 +372,66 @@ void main() {
     expect(next.apps.map((a) => a.label), ['Calendar', 'Notes', 'Weather']);
   });
 
+  test('bar apps past the slots a narrower grid has sit on the grid until the room is back', () async {
+    final maps = c.apps.firstWhere((a) => a.label == 'maps');
+    final music = c.apps.firstWhere((a) => a.label == 'Music');
+    final notes = c.apps.firstWhere((a) => a.label == 'Notes');
+    c.setAutoGridSize(2, 3);
+    for (final a in [maps, music, notes]) {
+      expect(c.addToQuickBar(a), isTrue);
+      await c.launch(a);
+    }
+    expect(c.grid.values, isNot(contains(notes)));
+    c.setAutoGridSize(2, 2);
+    expect(c.quickBar.length, 3, reason: 'the bar keeps all three');
+    expect(c.grid.values, contains(notes), reason: 'the app without a slot is not lost');
+    expect(c.grid.values, isNot(contains(maps)));
+    c.setAutoGridSize(2, 3);
+    expect(c.grid.values, isNot(contains(notes)));
+  });
+
+  test('a burst of package changes lists the apps once more, not once per change', () async {
+    final before = source.listCalls;
+    final refreshed = c.refresh();
+    for (var i = 0; i < 5; i++) {
+      c.refresh();
+    }
+    await refreshed;
+    await pumpEventQueue();
+    expect(source.listCalls - before, 2, reason: 'the running listing plus one for the changes during it');
+  });
+
+  test('typing on narrows the last results and ranks like a fresh search', () async {
+    final words = ['Maps', 'Notes', 'Music', 'Camera', 'Clock', 'Mail', 'Organic'];
+    source.apps = [
+      for (var i = 0; i < 60; i++) app('${words[i % 7]} ${words[(i * 3) % 7]} $i', 'org.example.app$i'),
+      app('Secret Maps', 'org.example.secret'),
+    ];
+    await pumpEventQueue();
+    c.setHidden(c.apps.firstWhere((a) => a.label == 'Secret Maps'), true);
+    List<String> fresh(String q) {
+      c.query = '';
+      c.results;
+      c.query = q;
+      return titles();
+    }
+
+    for (final q in ['m', 'ma', 'map', 'maps', 'maps ', 'maps n', 'secret maps', 'mu', 'mux', 'm']) {
+      final expected = fresh(q);
+      // The same query reached by typing it letter by letter.
+      c.query = '';
+      for (var n = 1; n <= q.length; n++) {
+        c.query = q.substring(0, n);
+        c.results;
+      }
+      expect(titles(), expected, reason: q);
+    }
+    c.query = 'secret maps';
+    expect(titles(), ['Secret Maps'], reason: 'a hidden app shows for its exact name');
+    c.query = 'secret map';
+    expect(titles(), isNot(contains('Secret Maps')));
+  });
+
   test('apps show before the shortcuts are listed', () async {
     final slow = _SlowSource(
       [app('Notes')],

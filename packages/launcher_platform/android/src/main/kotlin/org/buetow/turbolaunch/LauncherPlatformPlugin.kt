@@ -85,28 +85,35 @@ class LauncherPlatformPlugin :
     private var fileResult: MethodChannel.Result? = null
     private var fileContent: String? = null
 
+    // Labels by key, kept with the APK's file time they were read for:
+    // loading a label reads the app's resources, the slowest part of listing
+    // the apps, and most refreshes follow a change to one package. Cleared
+    // for a changed package, and wholly when the locale changes.
+    private val labels = ConcurrentHashMap<String, Pair<Long, String>>()
+    private var labelsLocale: String? = null
+
     // A work profile paused, resumed, added or removed changes the app list.
     private val profileReceiver =
         object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = packagesChanged()
+            override fun onReceive(context: Context, intent: Intent) = packagesChanged(null)
         }
 
     private val packageCallback =
         object : LauncherApps.Callback() {
-            override fun onPackageRemoved(packageName: String, user: UserHandle) = packagesChanged()
+            override fun onPackageRemoved(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName))
 
-            override fun onPackageAdded(packageName: String, user: UserHandle) = packagesChanged()
+            override fun onPackageAdded(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName))
 
-            override fun onPackageChanged(packageName: String, user: UserHandle) = packagesChanged()
+            override fun onPackageChanged(packageName: String, user: UserHandle) = packagesChanged(listOf(packageName))
 
             override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) =
-                packagesChanged()
+                packagesChanged(packageNames.toList())
 
             override fun onPackagesUnavailable(
                 packageNames: Array<out String>,
                 user: UserHandle,
                 replacing: Boolean,
-            ) = packagesChanged()
+            ) = packagesChanged(packageNames.toList())
         }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -181,10 +188,36 @@ class LauncherPlatformPlugin :
         events = null
     }
 
-    // The remembered activities may be stale now; Dart lists the apps again.
-    private fun packagesChanged() {
-        listed.clear()
-        emit("packages")
+    // Packages changed since the last "packages" event; null for all of them.
+    private var changed: MutableSet<String>? = HashSet()
+    private var changePending = false
+
+    /**
+     * The remembered activities and labels of [packages] (null: every
+     * package) may be stale now; Dart lists the apps again. An app update
+     * sends several callbacks in a row (unavailable, removed, added,
+     * changed), so they are gathered for [PACKAGES_DEBOUNCE_MILLIS] into one
+     * event that names the packages: Dart lists the apps once and fetches
+     * only those packages' icons again.
+     */
+    private fun packagesChanged(packages: Collection<String>?) {
+        if (packages == null) {
+            listed.clear()
+            labels.clear()
+        } else {
+            val set = packages.toSet()
+            listed.keys.removeAll { AppKey.parse(it)?.packageName in set }
+            labels.keys.removeAll { AppKey.parse(it)?.packageName in set }
+        }
+        changed = if (packages == null) null else changed?.apply { addAll(packages) }
+        if (changePending) return
+        changePending = true
+        main.postDelayed({
+            changePending = false
+            val names = changed
+            changed = HashSet()
+            emit(if (names == null || names.isEmpty()) "packages" else "packages:" + names.joinToString(","))
+        }, PACKAGES_DEBOUNCE_MILLIS)
     }
 
     private fun emit(event: String) {
@@ -251,6 +284,11 @@ class LauncherPlatformPlugin :
     private fun listApps(): List<Map<String, Any>> {
         val own = Process.myUserHandle()
         val found = HashMap<String, LauncherActivityInfo>()
+        val locale = context.resources.configuration.locales.toLanguageTags()
+        if (locale != labelsLocale) {
+            labels.clear()
+            labelsLocale = locale
+        }
         val apps = launcherApps.profiles.flatMap { user ->
             val serial = userManager.getSerialNumberForUser(user)
             // A paused work profile still lists its apps; starting one asks to resume the profile.
@@ -262,7 +300,7 @@ class LauncherPlatformPlugin :
                     found[key] = info
                     mapOf(
                         "key" to key,
-                        "label" to info.label.toString(),
+                        "label" to label(key, info),
                         "otherProfile" to (user != own),
                         "paused" to paused,
                     )
@@ -270,7 +308,15 @@ class LauncherPlatformPlugin :
         }
         listed.keys.retainAll(found.keys)
         listed.putAll(found)
+        labels.keys.retainAll(found.keys)
         return apps
+    }
+
+    /** The app's label, read again only when its APK changed. */
+    private fun label(key: String, info: LauncherActivityInfo): String {
+        val stamp = updateStamp(info)
+        labels[key]?.let { (at, label) -> if (at == stamp) return label }
+        return info.label.toString().also { labels[key] = stamp to it }
     }
 
     /**
@@ -712,6 +758,8 @@ class LauncherPlatformPlugin :
         const val TAG = "TurboLaunch"
         // Time for the window manager to settle between the pair's steps; tuned on device.
         const val PAIR_STEP_MILLIS = 600L
+        // How long package callbacks are gathered into one event.
+        const val PACKAGES_DEBOUNCE_MILLIS = 250L
         const val WALLPAPER_REQUEST = 0x7a11
         const val SAVE_FILE_REQUEST = 0x7a12
         const val OPEN_FILE_REQUEST = 0x7a13

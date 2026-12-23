@@ -11,17 +11,22 @@ import 'widgets/app_icon.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final AppSource source = PlatformAppSource();
+  // The device lists the apps while the settings load, not after.
+  final apps = source.listApps();
   final store = await LauncherStore.open();
-  runApp(TurboLaunchApp(source: source, store: store));
+  runApp(TurboLaunchApp(source: source, store: store, apps: apps));
   StartupTimer.measureAfterFirstFrame(source);
   Bench.init(source);
 }
 
 class TurboLaunchApp extends StatefulWidget {
-  const TurboLaunchApp({super.key, required this.source, required this.store});
+  const TurboLaunchApp({super.key, required this.source, required this.store, this.apps});
 
   final AppSource source;
   final LauncherStore store;
+
+  /// A listing of the apps already under way at start-up.
+  final Future<List<AppEntry>>? apps;
 
   @override
   State<TurboLaunchApp> createState() => _TurboLaunchAppState();
@@ -35,8 +40,8 @@ class _TurboLaunchAppState extends State<TurboLaunchApp> {
   void initState() {
     super.initState();
     StartupTimer.measureHomeReady(widget.source, controller);
-    widget.source.events.where((e) => e == AppSourceEvent.packagesChanged).listen((_) => icons.stale());
-    controller.refresh();
+    widget.source.changedPackages.listen(icons.stale);
+    controller.refresh(apps: widget.apps);
   }
 
   @override

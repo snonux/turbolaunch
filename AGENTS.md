@@ -177,7 +177,10 @@ app list, so most work needs no device.
   On a package change (Android sends them often, e.g. when an app turns a
   component on or off) `IconCache.stale` keeps every icon drawn and fetches
   it again in the background; only an icon whose bytes changed is replaced,
-  so the grid never flickers through letter tiles.
+  so the grid never flickers through letter tiles. The plugin gathers
+  package callbacks for 250 ms into one `packages:<name>,…` event (plain
+  `packages` when any may have changed, e.g. a work profile paused), so
+  only the named packages' icons are fetched again.
 * Work profile apps come from `LauncherApps.getProfiles()`; a paused profile
   still lists its apps, drawn grey, and starting one asks to resume work apps.
   Profile broadcasts (available, unavailable, added, removed) refresh the
@@ -204,7 +207,21 @@ What keeps it fast, and should stay that way:
 * The plugin remembers the activities `listApps` found, so icon and launch
   calls need no binder call to find the app again. An icon's cache stamp is
   its APK's file time (no binder call); a new system build empties the
-  icon cache.
+  icon cache. Labels are cached by the same stamp (and the locale), since
+  loading a label reads the app's resources.
+* One app listing runs at a time (`refresh`); events during it list once
+  more afterwards. At start the listing is requested before the settings
+  load.
+* A query that extends the last one only scores the last one's matches.
+* Grid, ghosts, quick bar and shared cells are memoized by the identity of
+  the state they come from, so that state is replaced, never changed in
+  place.
+* The clock ticks when the minute turns, only while the app is shown, on its
+  own repaint layer; the grid has one too.
+* Sync fetches the other phones' files in parallel; each bucket request
+  times out after 30 s.
+* `tool/bench_android.sh` also turns Clock off and on and reports the time
+  to the new list and the listings per change.
 
 ### S3 sync
 

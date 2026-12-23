@@ -31,6 +31,18 @@ class IconDiskCacheTest {
     }
 
     @Test
+    fun aRestartStillReplacesTheOldIcon() {
+        val dir = Files.createTempDirectory("icons").toFile()
+        IconDiskCache(dir).write(maps, 144, 1, byteArrayOf(1))
+        // A new process lists the files already on disk once.
+        val cache = IconDiskCache(dir)
+        cache.write(maps, 144, 2, byteArrayOf(2))
+        assertNull(cache.read(maps, 144, 1))
+        assertArrayEquals(byteArrayOf(2), cache.read(maps, 144, 2))
+        assertEquals(1, dir.listFiles()!!.size)
+    }
+
+    @Test
     fun namesAreSafeAndDistinct() {
         val name = IconDiskCache.fileName(maps, 144, 7)
         assertEquals(false, name.contains('/'))

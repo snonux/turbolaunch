@@ -71,38 +71,46 @@ class _RareAppsScreenState extends State<RareAppsScreen> {
         final text = Theme.of(context).textTheme;
         return Scaffold(
           appBar: AppBar(title: const Text('Rarely used apps')),
-          body: ListView(
-            key: const Key('rare-list'),
-            children: [
-              ListTile(
-                key: const Key('rare-intro'),
-                title: Text(
-                  'Apps launched least on this phone, counting ${days == 0 ? 'all launches' : 'launches of $window'}. '
-                  'The bin opens Android\'s uninstall dialog; tap an app for its App info.',
+          // Built lazily: the never launched apps can be a long list, and
+          // each row loads an icon.
+          body: Builder(
+            builder: (context) {
+              final rows = <Widget Function()>[
+                () => ListTile(
+                  key: const Key('rare-intro'),
+                  title: Text(
+                    'Apps launched least on this phone, counting ${days == 0 ? 'all launches' : 'launches of $window'}. '
+                    'The bin opens Android\'s uninstall dialog; tap an app for its App info.',
+                  ),
                 ),
-              ),
-              SwitchListTile(
-                key: const Key('rare-system'),
-                title: const Text('Show system apps'),
-                subtitle: const Text('They cannot be uninstalled, only turned off in App info'),
-                value: _showSystem,
-                onChanged: (v) => setState(() => _showSystem = v),
-              ),
-              if (details == null)
-                const Center(
-                  child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()),
-                )
-              else if (rare.isEmpty)
-                const ListTile(key: Key('rare-empty'), title: Text('No apps to suggest')),
-              if (details != null && never.isNotEmpty) ...[
-                _header(days == 0 ? 'Never launched' : 'Not launched in $window', text),
-                for (final r in never) _row(r, details[r.app.key], synced),
-              ],
-              if (details != null && least.isNotEmpty) ...[
-                _header('Launched least', text),
-                for (final r in least) _row(r, details[r.app.key], synced),
-              ],
-            ],
+                () => SwitchListTile(
+                  key: const Key('rare-system'),
+                  title: const Text('Show system apps'),
+                  subtitle: const Text('They cannot be uninstalled, only turned off in App info'),
+                  value: _showSystem,
+                  onChanged: (v) => setState(() => _showSystem = v),
+                ),
+                if (details == null)
+                  () => const Center(
+                    child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()),
+                  )
+                else if (rare.isEmpty)
+                  () => const ListTile(key: Key('rare-empty'), title: Text('No apps to suggest')),
+                if (details != null && never.isNotEmpty) ...[
+                  () => _header(days == 0 ? 'Never launched' : 'Not launched in $window', text),
+                  for (final r in never) () => _row(r, details[r.app.key], synced),
+                ],
+                if (details != null && least.isNotEmpty) ...[
+                  () => _header('Launched least', text),
+                  for (final r in least) () => _row(r, details[r.app.key], synced),
+                ],
+              ];
+              return ListView.builder(
+                key: const Key('rare-list'),
+                itemCount: rows.length,
+                itemBuilder: (context, i) => rows[i](),
+              );
+            },
           ),
         );
       },

@@ -153,7 +153,9 @@ class _HomeScreenState extends State<HomeScreen> {
       case 'bar-add':
         _c.addToQuickBar(app);
       case 'bar-remove':
-        _c.removeFromQuickBar(_c.quickBar.firstWhere((i) => i.app?.key == app.key).key);
+        // The bar may have changed while the menu was open (a sync, say).
+        final item = _c.quickBar.where((i) => i.app?.key == app.key).firstOrNull;
+        if (item != null) _c.removeFromQuickBar(item.key);
       case 'hide':
         _c.setHidden(app, true);
       case 'unhide':
@@ -315,7 +317,11 @@ class _HomeScreenState extends State<HomeScreen> {
         body: SafeArea(
           child: Column(
             children: [
-              if (_c.settings.showClockLine && !_searching) _ClockLine(controller: _c, onLongPress: _c.toggleQuickHide),
+              // Its own layer, so the minute's tick repaints the line and not every icon.
+              if (_c.settings.showClockLine && !_searching)
+                RepaintBoundary(
+                  child: _ClockLine(controller: _c, onLongPress: _c.toggleQuickHide),
+                ),
               if (_c.syncOverdue && !_searching) _syncWarning(scheme),
               Expanded(
                 child: !_c.loaded
@@ -333,12 +339,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             : Column(
                                 children: [
                                   Expanded(
-                                    child: _HomeGrid(
-                                      keyboardOpen: keyboardOpen,
-                                      controller: _c,
-                                      icons: widget.icons,
-                                      onLongPress: _showMenu,
-                                      onDoubleTap: lockOnDoubleTap,
+                                    child: RepaintBoundary(
+                                      child: _HomeGrid(
+                                        keyboardOpen: keyboardOpen,
+                                        controller: _c,
+                                        icons: widget.icons,
+                                        onLongPress: _showMenu,
+                                        onDoubleTap: lockOnDoubleTap,
+                                      ),
                                     ),
                                   ),
                                   if (_c.settings.quickBar)
@@ -520,19 +528,42 @@ class _ClockLineState extends State<_ClockLine> {
   int _battery = -1;
   var _wantBattery = false;
   var _tickGen = 0;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
     _wantBattery = widget.controller.settings.showBattery;
     widget.controller.addListener(_onController);
+    // The clock only ticks while it can be seen: in the background a timer
+    // would wake the phone for nothing (and read the battery each time).
+    _lifecycle = AppLifecycleListener(
+      onShow: () {
+        _tick();
+        _schedule();
+      },
+      onHide: () => _timer?.cancel(),
+    );
     _tick();
-    _timer = Timer.periodic(const Duration(seconds: 20), (_) => _tick());
+    _schedule();
+  }
+
+  /// Ticks when the minute turns, so the time is never late and nothing
+  /// runs in between.
+  void _schedule() {
+    _timer?.cancel();
+    final now = DateTime.now();
+    final next = Duration(seconds: 60 - now.second, milliseconds: 50 - now.millisecond);
+    _timer = Timer(next, () {
+      _tick();
+      _schedule();
+    });
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onController);
+    _lifecycle.dispose();
     _timer?.cancel();
     super.dispose();
   }
@@ -549,8 +580,12 @@ class _ClockLineState extends State<_ClockLine> {
     final showBattery = widget.controller.settings.showBattery;
     final battery = showBattery ? await widget.controller.source.battery() : -1;
     if (!mounted || gen != _tickGen) return;
+    final now = DateTime.now();
+    // Nothing on the line changed: no rebuild, no repaint.
+    final sameMinute = now.millisecondsSinceEpoch ~/ 60000 == _now.millisecondsSinceEpoch ~/ 60000;
+    if (sameMinute && battery == _battery && showBattery == _wantBattery) return;
     setState(() {
-      _now = DateTime.now();
+      _now = now;
       _battery = battery;
       _wantBattery = showBattery;
     });

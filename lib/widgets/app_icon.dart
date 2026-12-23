@@ -24,7 +24,14 @@ class IconCache extends ChangeNotifier {
   Future<Uint8List?> get(AppEntry app) => _icons.putIfAbsent(app.key, () async {
     final had = _loaded.containsKey(app.key);
     final old = _loaded[app.key];
-    final bytes = await source.icon(app);
+    Uint8List? bytes;
+    try {
+      bytes = await source.icon(app);
+    } catch (_) {
+      // A platform error draws the icon there was, or the letter tile,
+      // instead of leaving a failed future that every build would hit.
+      bytes = null;
+    }
     // The same icon keeps its bytes object, so the image is not decoded
     // again; a failed fetch keeps the icon there was.
     if (had && (bytes == null || _same(old, bytes))) return old;
@@ -43,9 +50,19 @@ class IconCache extends ChangeNotifier {
     return _loaded[app.key];
   }
 
-  /// Apps were installed, removed or updated: icons are checked again the
-  /// next time they are drawn, and kept until a changed one is in.
-  void stale() => _icons.clear();
+  /// Apps were installed, removed or updated: icons of [packages] (null:
+  /// every app) are checked again the next time they are drawn, and kept
+  /// until a changed one is in. Android names the packages, so the rest of
+  /// the grid asks the platform for nothing.
+  void stale([Set<String>? packages]) {
+    if (packages == null) return _icons.clear();
+    _icons.removeWhere((key, _) => packages.contains(_package(key)));
+  }
+
+  static String _package(String key) {
+    final slash = key.indexOf('/');
+    return slash < 0 ? key : key.substring(0, slash);
+  }
 
   static bool _same(Uint8List? a, Uint8List b) {
     if (a == null || a.length != b.length) return false;

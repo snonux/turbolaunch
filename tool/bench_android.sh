@@ -12,6 +12,8 @@
 #                rest is the wait for the screen's next refresh)
 #   launch       Enter to the call that starts the app returning, and
 #                Android's "Displayed" time of the app that opened
+#   package      Clock turned off and on: the time to list the apps again
+#                and draw them, and how many listings each change took
 #   scroll       frame build and raster times while flinging the app list
 #
 # It prints a table of medians and 90th percentiles, writes it to
@@ -116,6 +118,24 @@ for ((i = 0; i < runs; i++)); do
   sleep 2
 done
 
+# Package changes: Clock turned off and on again, with the home screen in
+# front. Android sends a burst of callbacks for each; the app should list
+# its apps once per change and refetch only Clock's icon.
+clock_pkg=$(adb shell pm list packages | grep -o 'package:[a-z.]*deskclock' | head -1 | cut -d: -f2 | tr -d '\r')
+if [ -n "$clock_pkg" ]; then
+  adb shell input keyevent KEYCODE_HOME
+  sleep 2
+  adb logcat -c
+  for ((i = 0; i < runs; i++)); do
+    adb shell pm disable-user --user 0 "$clock_pkg" >/dev/null
+    sleep 2
+    adb shell pm enable "$clock_pkg" >/dev/null
+    sleep 2
+  done
+  log | nums 'bench refresh: [0-9]*' | awk '{ print $1 / 1000 }' | record refresh
+  log | nums 'bench refresh: [0-9]* us, listings [0-9]*' | record refresh_listings
+fi
+
 # Scrolling: the full app list, flung up and down.
 tap_on search
 sleep 2
@@ -151,6 +171,8 @@ rows = [
     ("Building that frame", "keystroke_frame", "p90", $limit_keystroke_frame_p90),
     ("Enter to app start call", "launch", "p90", $limit_launch_p90),
     ("Launched app displayed", "launch_displayed", None, None),
+    ("Package change to new list drawn", "refresh", None, None),
+    ("App listings per package change", "refresh_listings", None, None),
     ("Scroll frame build", "scroll_build", "p90", $limit_scroll_build_p90),
     ("Scroll frame raster", "scroll_raster", None, None),
 ]
@@ -161,7 +183,9 @@ for title, name, which, limit in rows:
     p50, p90 = pct(v, 50), pct(v, 90)
     shown = f"{which} < {limit}" if limit else ""
     if not v:
-        failed.append(f"{title}: no samples")
+        # A system image without a Clock app has no package change samples.
+        if name not in ("refresh", "refresh_listings"):
+            failed.append(f"{title}: no samples")
     elif limit and (p50 if which == "p50" else p90) > limit:
         failed.append(f"{title}: {which} {p50 if which == 'p50' else p90:.1f} ms > {limit} ms")
     lines.append(f"| {title} | {len(v)} | {p50:.1f} | {p90:.1f} | {max(v) if v else float('nan'):.1f} | {shown} |")

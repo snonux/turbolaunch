@@ -82,6 +82,10 @@ enum AppSourceEvent {
 /// Android; [FakeAppSource] serves the tests.
 abstract class AppSource {
   Stream<AppSourceEvent> get events;
+
+  /// With each [AppSourceEvent.packagesChanged]: the packages that changed,
+  /// or null when any may have (a work profile paused, say).
+  Stream<Set<String>?> get changedPackages;
   Future<List<AppEntry>> listApps();
   Future<Uint8List?> icon(AppEntry app);
   Future<bool> launch(AppEntry app);
@@ -147,6 +151,12 @@ class PlatformAppSource implements AppSource {
           _ => AppSourceEvent.packagesChanged,
         },
       )
+      .asBroadcastStream();
+
+  @override
+  late final Stream<Set<String>?> changedPackages = _platform.events
+      .where((e) => e == 'packages' || e.startsWith('packages:'))
+      .map((e) => e == 'packages' ? null : e.substring(9).split(',').toSet())
       .asBroadcastStream();
 
   @override
@@ -251,12 +261,21 @@ class FakeAppSource implements AppSource {
   final savedFiles = <String, String>{};
   String? fileToOpen;
   final _events = StreamController<AppSourceEvent>.broadcast();
+  final _changed = StreamController<Set<String>?>.broadcast();
   bool serviceEnabled = false;
 
-  set apps(List<AppEntry> apps) {
+  /// Replaces the app list, as installing or removing apps does; [changed]
+  /// names the packages that changed (null: any may have).
+  void setApps(List<AppEntry> apps, {Set<String>? changed}) {
     _apps = List.of(apps);
+    _changed.add(changed);
     _events.add(AppSourceEvent.packagesChanged);
   }
+
+  set apps(List<AppEntry> apps) => setApps(apps);
+
+  /// How many times [listApps] was called.
+  int listCalls = 0;
 
   void pressHome() => _events.add(AppSourceEvent.homePressed);
 
@@ -267,10 +286,25 @@ class FakeAppSource implements AppSource {
   Stream<AppSourceEvent> get events => _events.stream;
 
   @override
-  Future<List<AppEntry>> listApps() async => List.of(_apps);
+  Stream<Set<String>?> get changedPackages => _changed.stream;
 
   @override
-  Future<Uint8List?> icon(AppEntry app) async => null;
+  Future<List<AppEntry>> listApps() async {
+    listCalls++;
+    return List.of(_apps);
+  }
+
+  /// Icons by app key, for [icon]; none by default.
+  final iconBytes = <String, Uint8List>{};
+
+  /// How many times [icon] was called.
+  int iconCalls = 0;
+
+  @override
+  Future<Uint8List?> icon(AppEntry app) async {
+    iconCalls++;
+    return iconBytes[app.key];
+  }
 
   @override
   Future<bool> launch(AppEntry app) async {

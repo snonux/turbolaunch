@@ -42,6 +42,17 @@ class Bench {
     debugPrint('TurboLaunch bench launch: ${watch.elapsedMicroseconds} us');
   }
 
+  /// A refresh of the app list (after a package change, say), from its
+  /// start to the frame with the new list, with how many listings it took.
+  static Stopwatch? refreshStarted() => _on ? (Stopwatch()..start()) : null;
+
+  static void refreshDone(Stopwatch? watch, int listings) {
+    if (watch == null) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      debugPrint('TurboLaunch bench refresh: ${watch.elapsedMicroseconds} us, listings $listings');
+    });
+  }
+
   static void _frames(List<FrameTiming> timings) {
     for (final t in timings) {
       debugPrint(

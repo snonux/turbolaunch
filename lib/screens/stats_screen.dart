@@ -33,39 +33,44 @@ class StatsScreen extends StatelessWidget {
                     controller.settings.launchWindowDays == 0 ? 'Nothing launched yet' : 'Nothing launched in $window',
                   ),
                 )
-              : ListView(
+              // Built lazily: a phone may have launched hundreds of apps, and
+              // each row loads an icon.
+              : ListView.builder(
                   key: const Key('stats-list'),
-                  children: [
-                    WindowWarning(key: const Key('stats-window-warning'), controller: controller),
-                    ListTile(
-                      key: const Key('stats-total'),
-                      title: Text(
-                        synced ? '$total launches on all phones, $here here' : '$total launches on this phone',
-                      ),
-                      subtitle: Text(
-                        'Counting ${window == 'all launches' ? 'all launches' : 'launches of $window'}. '
-                        '${controller.settings.autoArrange ? 'The most launched app sits bottom right, the next ones to its left and above.' : 'Free home cells go to the most-launched apps; a placed app keeps its cell.'}',
-                      ),
-                    ),
-                    for (final s in stats)
-                      ListTile(
-                        key: ValueKey('stat-${s.app.key}'),
-                        leading: AppIcon(app: s.app, cache: icons, size: 36),
-                        title: Text(s.app.label),
-                        // Rows count from the bottom, where the grid starts filling.
-                        subtitle: Text(
-                          [
-                            s.inBar
-                                ? 'In the quick bar'
-                                : s.cell == null
-                                ? 'Not on home'
-                                : 'Home row ${rows - s.cell!.row}, column ${s.cell!.col + 1}',
-                            if (synced) '${s.here} here',
-                          ].join(', '),
+                  itemCount: stats.length + 2,
+                  itemBuilder: (context, i) {
+                    if (i == 0) return WindowWarning(key: const Key('stats-window-warning'), controller: controller);
+                    if (i == 1) {
+                      return ListTile(
+                        key: const Key('stats-total'),
+                        title: Text(
+                          synced ? '$total launches on all phones, $here here' : '$total launches on this phone',
                         ),
-                        trailing: Text('${s.launches}', style: Theme.of(context).textTheme.titleMedium),
+                        subtitle: Text(
+                          'Counting ${window == 'all launches' ? 'all launches' : 'launches of $window'}. '
+                          '${controller.settings.autoArrange ? 'The most launched app sits bottom right, the next ones to its left and above.' : 'Free home cells go to the most-launched apps; a placed app keeps its cell.'}',
+                        ),
+                      );
+                    }
+                    final s = stats[i - 2];
+                    return ListTile(
+                      key: ValueKey('stat-${s.app.key}'),
+                      leading: AppIcon(app: s.app, cache: icons, size: 36),
+                      title: Text(s.app.label),
+                      // Rows count from the bottom, where the grid starts filling.
+                      subtitle: Text(
+                        [
+                          s.inBar
+                              ? 'In the quick bar'
+                              : s.cell == null
+                              ? 'Not on home'
+                              : 'Home row ${rows - s.cell!.row}, column ${s.cell!.col + 1}',
+                          if (synced) '${s.here} here',
+                        ].join(', '),
                       ),
-                  ],
+                      trailing: Text('${s.launches}', style: Theme.of(context).textTheme.titleMedium),
+                    );
+                  },
                 ),
         );
       },

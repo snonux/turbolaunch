@@ -135,8 +135,11 @@ class LauncherController extends ChangeNotifier {
   /// Where the phones' files live in the bucket.
   final String syncPrefix;
 
-  /// Installed apps, as the device lists them.
+  /// Installed apps, alphabetical.
   List<AppEntry> _installed = const [];
+
+  /// The apps in the order the device (or the snapshot) last listed them.
+  List<AppEntry>? _listed;
 
   /// [_installed] plus the app pairs whose two apps are both installed.
   List<AppEntry> _apps = const [];
@@ -145,6 +148,10 @@ class LauncherController extends ChangeNotifier {
 
   /// The app each shortcut belongs to, by package and user serial.
   Map<(String, int), AppEntry> _owners = const {};
+
+  /// [_apps] and [_installed] by key, so a lookup never walks the list.
+  Map<String, AppEntry> _byKey = const {};
+  Map<String, AppEntry> _installedByKey = const {};
 
   /// Labels folded for search once, not on every keystroke.
   final _folded = <String, String>{};
@@ -235,7 +242,7 @@ class LauncherController extends ChangeNotifier {
   AppEntry? shortcutOwner(ShortcutEntry s) => _owners[(s.packageName, s.userSerial)];
 
   /// The app or app pair with [key], if both its apps are installed.
-  AppEntry? entryByKey(String key) => _apps.where((a) => a.key == key).firstOrNull;
+  AppEntry? entryByKey(String key) => _byKey[key];
   String get query => _query;
   bool get loaded => _loaded;
 
@@ -304,15 +311,44 @@ class LauncherController extends ChangeNotifier {
 
   /// The quick launch bar's apps, left to right, ghosts included.
   List<QuickBarItem> get quickBar {
-    final byKey = {for (final a in _apps) a.key: a};
-    return [
+    final inputs = [_bar, _byKey, _localKeys, _remote];
+    final cached = _quickBarMemo;
+    if (cached != null && _same(cached.$1, inputs)) return cached.$2;
+    final items = List<QuickBarItem>.unmodifiable([
       for (final key in _bar)
-        if (byKey[_barLocal(key)] case final app?)
+        if (_byKey[_barLocal(key)] case final app?)
           (key: key, app: app, label: app.label)
         else
-          (key: key, app: null, label: ghostLabel(_remote, _syncKeyOf(key))),
-    ];
+          (key: key, app: null, label: _ghostLabel(_syncKeyOf(key))),
+    ]);
+    _quickBarMemo = (inputs, items);
+    return items;
   }
+
+  (List<Object>, List<QuickBarItem>)? _quickBarMemo;
+
+  /// Whether the memo inputs [a] and [b] are the same objects: the state
+  /// they come from is replaced, never changed in place, so identity is
+  /// enough to know a getter's last answer still holds.
+  static bool _same(List<Object> a, List<Object> b) {
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  /// The name of the app another phone has with [syncKey]; the busiest
+  /// phone's labels are merged once per sync, not looked up per ghost.
+  String _ghostLabel(String syncKey) {
+    if (!identical(_labelsFor, _remote)) {
+      _labelsFor = _remote;
+      _labels = ghostLabels(_remote);
+    }
+    return _labels(syncKey);
+  }
+
+  List<DeviceSync>? _labelsFor;
+  String Function(String) _labels = (key) => key;
 
   /// The app key of a bar entry: a missing app's sync key turns into the app
   /// key once the app is installed.
@@ -336,20 +372,32 @@ class LauncherController extends ChangeNotifier {
 
   /// Cells the other phones keep for an app this phone lacks, with that
   /// app's name: the grid draws a ghost there, so it matches the others.
-  Map<Cell, String> get ghosts => {for (final e in _ghosts.entries) e.key: ghostLabel(_remote, e.value)};
+  Map<Cell, String> get ghosts {
+    final inputs = [_ghosts, _remote];
+    final cached = _ghostsMemo;
+    if (cached != null && _same(cached.$1, inputs)) return cached.$2;
+    final ghosts = Map<Cell, String>.unmodifiable({for (final e in _ghosts.entries) e.key: _ghostLabel(e.value)});
+    _ghostsMemo = (inputs, ghosts);
+    return ghosts;
+  }
+
+  (List<Object>, Map<Cell, String>)? _ghostsMemo;
 
   /// Ghost cells a local app borrowed because the grid was full; the grid
   /// draws those apps a little grey.
-  Set<Cell> get borrowed => _lent.keys.toSet();
+  Set<Cell> get borrowed => _lent.isEmpty ? const {} : _lent.keys.toSet();
 
   /// The home grid: which app sits in which cell.
   Map<Cell, AppEntry> get grid {
-    final byKey = {for (final a in _apps) a.key: a};
-    return {
-      for (final e in _slots.entries)
-        if (byKey[e.value] != null) e.key: byKey[e.value]!,
-    };
+    final inputs = [_slots, _byKey];
+    final cached = _gridMemo;
+    if (cached != null && _same(cached.$1, inputs)) return cached.$2;
+    final grid = Map<Cell, AppEntry>.unmodifiable({for (final e in _slots.entries) e.key: ?_byKey[e.value]});
+    _gridMemo = (inputs, grid);
+    return grid;
   }
+
+  (List<Object>, Map<Cell, AppEntry>)? _gridMemo;
 
   /// Every app that is not hidden, alphabetical: the full list shown when the
   /// search box is focused but empty.
@@ -375,24 +423,51 @@ class LauncherController extends ChangeNotifier {
     final q = _query.trim();
     if (q.isEmpty) return List.unmodifiable([for (final a in drawer) SearchResult.app(a)]);
     final folded = foldForSearch(q);
+    final letters = folded.replaceAll(' ', '');
+    // Typing one more letter can only drop matches: every entry that matches
+    // "map" matched "ma" too. So a query that extends the last one only
+    // scores the last one's matches, not every app and shortcut again.
+    final last = _matched;
+    final narrow =
+        last != null &&
+        identical(last.apps, _apps) &&
+        identical(last.shortcuts, _shortcuts) &&
+        letters.startsWith(last.letters);
     final counts = totals;
     final scored = <(int, int, SearchResult)>[];
-    for (final a in _apps) {
+    final apps = <AppEntry>[];
+    for (final a in narrow ? last.matchedApps : _apps) {
       final label = _fold(a.label);
-      if (_hidden.contains(a.key) && label != folded) continue;
       final m = fuzzyMatch(q, a.label, foldedQuery: folded, foldedText: label);
-      if (m != null) scored.add((m.score, counts[a.key] ?? 0, SearchResult.app(a, positions: m.positions)));
+      if (m == null) continue;
+      apps.add(a);
+      // Hidden apps only show up when the query is exactly their name.
+      if (_hidden.contains(a.key) && label != folded) continue;
+      scored.add((m.score, counts[a.key] ?? 0, SearchResult.app(a, positions: m.positions)));
     }
-    for (final s in _shortcuts) {
+    final shortcuts = <ShortcutEntry>[];
+    for (final s in narrow ? last.matchedShortcuts : _shortcuts) {
+      final m = fuzzyMatch(q, s.label, foldedQuery: folded, foldedText: _fold(s.label));
+      if (m == null) continue;
+      shortcuts.add(s);
       final owner = _owners[(s.packageName, s.userSerial)];
       if (owner == null || _hidden.contains(owner.key)) continue;
-      final m = fuzzyMatch(q, s.label, foldedQuery: folded, foldedText: _fold(s.label));
       // A shortcut ranks a little below an app with the same score.
-      if (m == null) continue;
       scored.add((m.score - 1, counts[owner.key] ?? 0, SearchResult.shortcut(s, owner, positions: m.positions)));
     }
+    _matched = (apps: _apps, shortcuts: _shortcuts, letters: letters, matchedApps: apps, matchedShortcuts: shortcuts);
     return _ranked(scored);
   }
+
+  /// The entries the last query matched, for narrowing the next one.
+  ({
+    List<AppEntry> apps,
+    List<ShortcutEntry> shortcuts,
+    String letters,
+    List<AppEntry> matchedApps,
+    List<ShortcutEntry> matchedShortcuts,
+  })?
+  _matched;
 
   /// [apps] matching [query], ranked the way search ranks them, for pickers
   /// such as the app pair one. An empty query keeps every app in its order.
@@ -419,24 +494,56 @@ class LauncherController extends ChangeNotifier {
     return List.unmodifiable([for (final s in scored) s.$3]);
   }
 
-  Future<void> refresh() async {
-    final apps = await source.listApps();
-    _setInstalled(apps);
-    store.setAppSnapshot(_installed);
-    _loaded = true;
-    _place();
-    notifyListeners();
-    // Shortcuts only matter once someone types, so the apps do not wait for them.
-    try {
-      _shortcuts = List.unmodifiable(await source.shortcuts());
-    } catch (_) {
-      _shortcuts = const [];
+  /// Lists the apps (and then the shortcuts) again. [apps] is a listing
+  /// already under way, such as the one started before the settings were
+  /// read at start-up. One refresh runs at a time: calls while one runs
+  /// (Android reports a package change in bursts) make it list once more
+  /// when it is done, not once per call.
+  Future<void> refresh({Future<List<AppEntry>>? apps}) {
+    final running = _refreshing;
+    if (running != null) {
+      _refreshAgain = true;
+      return running;
     }
-    notifyListeners();
+    return _refreshing = _refreshLoop(apps).whenComplete(() => _refreshing = null);
+  }
+
+  Future<void>? _refreshing;
+  bool _refreshAgain = false;
+
+  Future<void> _refreshLoop(Future<List<AppEntry>>? first) async {
+    var listing = first;
+    final watch = Bench.refreshStarted();
+    var listings = 0;
+    do {
+      _refreshAgain = false;
+      final apps = await (listing ?? source.listApps());
+      listing = null;
+      listings++;
+      _setInstalled(apps);
+      store.setAppSnapshot(_installed);
+      _loaded = true;
+      _place();
+      notifyListeners();
+      // Another change came in meanwhile: list again before the shortcuts.
+      if (_refreshAgain) continue;
+      // Shortcuts only matter once someone types, so the apps do not wait for them.
+      try {
+        _shortcuts = List.unmodifiable(await source.shortcuts());
+      } catch (_) {
+        _shortcuts = const [];
+      }
+      notifyListeners();
+    } while (_refreshAgain);
+    Bench.refreshDone(watch, listings);
   }
 
   void _setInstalled(List<AppEntry> apps) {
-    _installed = List.unmodifiable(List<AppEntry>.of(apps)..sort(_byLabel));
+    // The same list as before (most refreshes) keeps every derived map.
+    if (_listed != null && listEquals(apps, _listed)) return;
+    _listed = List.of(apps);
+    _installed = List.unmodifiable(_sortedByLabel(apps));
+    _installedByKey = {for (final a in _installed) a.key: a};
     _folded.clear();
     _owners = {};
     for (final a in _installed) {
@@ -451,15 +558,25 @@ class LauncherController extends ChangeNotifier {
     return byLabel != 0 ? byLabel : a.key.compareTo(b.key);
   }
 
+  /// [apps] sorted like [_byLabel], lower-casing each label once rather
+  /// than on every comparison.
+  static List<AppEntry> _sortedByLabel(Iterable<AppEntry> apps) {
+    final keyed = [for (final a in apps) (a.label.toLowerCase(), a)];
+    keyed.sort((x, y) {
+      final byLabel = x.$1.compareTo(y.$1);
+      return byLabel != 0 ? byLabel : x.$2.key.compareTo(y.$2.key);
+    });
+    return [for (final k in keyed) k.$2];
+  }
+
   void _mergePairs() {
     final keys = {for (final a in _installed) a.key};
-    _apps = List.unmodifiable(
-      <AppEntry>[
-        ..._installed,
-        for (final p in _pairs)
-          if (keys.contains(p.first) && keys.contains(p.second)) AppEntry.pair(p),
-      ]..sort(_byLabel),
-    );
+    final pairs = [
+      for (final p in _pairs)
+        if (keys.contains(p.first) && keys.contains(p.second)) AppEntry.pair(p),
+    ];
+    _apps = pairs.isEmpty ? _installed : List.unmodifiable(_sortedByLabel([..._installed, ...pairs]));
+    _byKey = pairs.isEmpty ? _installedByKey : {for (final a in _apps) a.key: a};
     final syncKeys = {for (final a in _installed) a.key: appSyncKey(a.key, otherProfile: a.otherProfile)};
     for (final a in _apps) {
       final p = a.pair;
@@ -486,7 +603,7 @@ class LauncherController extends ChangeNotifier {
   static final _serialSuffix = RegExp(r'#\d+$');
 
   /// The installed app with [key], if any.
-  AppEntry? appByKey(String key) => _installed.where((a) => a.key == key).firstOrNull;
+  AppEntry? appByKey(String key) => _installedByKey[key];
 
   /// Launch counts with each app's cell, most-launched first; for the stats screen.
   List<AppStat> get stats {
@@ -605,7 +722,7 @@ class LauncherController extends ChangeNotifier {
     final shared = _remote.isEmpty
         ? const <Cell, String>{}
         : {
-            for (final e in sharedCells(_remote, _rows).entries)
+            for (final e in _sharedCells().entries)
               if (!inBar.contains(e.value)) e.key: local(e.value),
           };
     final ghostsBefore = _ghosts;
@@ -618,6 +735,18 @@ class LauncherController extends ChangeNotifier {
     // screen in front the grid is not arranged again until it is left.
     if (!mapEquals(_ghosts, ghostsBefore)) store.setGhosts(_ghosts);
   }
+
+  /// [sharedCells] of the other phones at this grid height, worked out once
+  /// per sync and size rather than on every placement pass (each launch).
+  Map<Cell, String> _sharedCells() {
+    final cached = _sharedMemo;
+    if (cached != null && identical(cached.remote, _remote) && cached.rows == _rows) return cached.cells;
+    final cells = sharedCells(_remote, _rows);
+    _sharedMemo = (remote: _remote, rows: _rows, cells: cells);
+    return cells;
+  }
+
+  ({List<DeviceSync> remote, int rows, Map<Cell, String> cells})? _sharedMemo;
 
   /// Places the apps by [placeHome], keeping placed icons in their cells.
   void _placeKept(Map<Cell, String> shared, String Function(String) local) {
@@ -994,19 +1123,25 @@ class LauncherController extends ChangeNotifier {
     final own = '$syncPrefix$device.json';
     final before = mine();
     await client.putObject(own, utf8.encode(before.encode()));
-    final remote = <DeviceSync>[];
-    for (final key in await client.listKeys(prefix: syncPrefix)) {
-      if (key == own || !key.endsWith('.json')) continue;
+    // The other phones' files are fetched at once, not one after another,
+    // so a sync takes one round trip for them however many phones there are.
+    Future<DeviceSync?> fetch(String key) async {
       final List<int> bytes;
       try {
         bytes = await client.getObject(key);
       } catch (e) {
-        if (isMissingObjectError(e)) continue;
+        if (isMissingObjectError(e)) return null;
         rethrow;
       }
       final d = DeviceSync.decode(utf8.decode(bytes, allowMalformed: true));
-      if (d != null && d.device != device) remote.add(d);
+      return d != null && d.device != device ? d : null;
     }
+
+    final keys = [
+      for (final key in await client.listKeys(prefix: syncPrefix))
+        if (key != own && key.endsWith('.json')) key,
+    ];
+    final remote = [for (final d in await Future.wait(keys.map(fetch))) ?d];
     remote.sort((a, b) => a.device.compareTo(b.device));
     _remote = remote;
     _applyWindow(force: true);

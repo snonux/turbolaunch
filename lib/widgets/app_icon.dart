@@ -43,9 +43,19 @@ class IconCache extends ChangeNotifier {
     return _loaded[app.key];
   }
 
-  /// Apps were installed, removed or updated: icons are checked again the
-  /// next time they are drawn, and kept until a changed one is in.
-  void stale() => _icons.clear();
+  /// Apps were installed, removed or updated: icons of [packages] (null:
+  /// every app) are checked again the next time they are drawn, and kept
+  /// until a changed one is in. Android names the packages, so the rest of
+  /// the grid asks the platform for nothing.
+  void stale([Set<String>? packages]) {
+    if (packages == null) return _icons.clear();
+    _icons.removeWhere((key, _) => packages.contains(_package(key)));
+  }
+
+  static String _package(String key) {
+    final slash = key.indexOf('/');
+    return slash < 0 ? key : key.substring(0, slash);
+  }
 
   static bool _same(Uint8List? a, Uint8List b) {
     if (a == null || a.length != b.length) return false;

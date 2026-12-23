@@ -142,22 +142,24 @@ class PlatformAppSource implements AppSource {
 
   final LauncherPlatform _platform;
 
-  @override
-  late final Stream<AppSourceEvent> events = _platform.events
-      .map(
-        (e) => switch (e) {
-          'home' => AppSourceEvent.homePressed,
-          'homeReturn' => AppSourceEvent.homeReturned,
-          _ => AppSourceEvent.packagesChanged,
-        },
-      )
-      .asBroadcastStream();
+  /// The platform's events, listened to once: an event channel has one
+  /// sink on the Android side, so a second listener would take every event
+  /// from the first (Home presses included).
+  late final Stream<String> _raw = _platform.events.asBroadcastStream();
 
   @override
-  late final Stream<Set<String>?> changedPackages = _platform.events
+  late final Stream<AppSourceEvent> events = _raw.map(
+    (e) => switch (e) {
+      'home' => AppSourceEvent.homePressed,
+      'homeReturn' => AppSourceEvent.homeReturned,
+      _ => AppSourceEvent.packagesChanged,
+    },
+  );
+
+  @override
+  late final Stream<Set<String>?> changedPackages = _raw
       .where((e) => e == 'packages' || e.startsWith('packages:'))
-      .map((e) => e == 'packages' ? null : e.substring(9).split(',').toSet())
-      .asBroadcastStream();
+      .map((e) => e == 'packages' ? null : e.substring(9).split(',').toSet());
 
   @override
   Future<List<AppEntry>> listApps() async => [

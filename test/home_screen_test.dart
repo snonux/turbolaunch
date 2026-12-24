@@ -881,6 +881,27 @@ void main() {
       await tester.pump();
       expect(find.text('Chat is on your other phones, not on this one.'), findsOneWidget);
     });
+
+    testWidgets('a hidden app another phone put there is not drawn until its menu unhides it', (tester) async {
+      await start(tester, {
+        'quickBar': [mapsKey, musicKey],
+        'quickBarChanged': '2026-10-15T08:00:00Z',
+        'hiddenApps': [mapsKey],
+      });
+      expect(inBar('Music'), findsOneWidget);
+      expect(inBar('Maps'), findsNothing);
+
+      await tester.enterText(find.byKey(const Key('search')), 'maps');
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byKey(const ValueKey(mapsKey)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('menu-bar-remove')), findsNothing, reason: 'it is not in the bar here');
+      await tester.tap(find.byKey(const Key('menu-unhide')));
+      await tester.pumpAndSettle();
+      source.pressHome();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(inBar('Maps')).dx, lessThan(tester.getCenter(inBar('Music')).dx));
+    });
   });
 
   testWidgets('each grid cell is its own accessibility node', (tester) async {

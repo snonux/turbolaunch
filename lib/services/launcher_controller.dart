@@ -168,7 +168,8 @@ class LauncherController extends ChangeNotifier {
   late Set<String> _hidden;
 
   /// The quick launch bar, left to right (see [LauncherStore.quickBar]), and
-  /// when it last changed.
+  /// when it last changed. A bar synced from another phone may hold apps
+  /// hidden here; read it through [_unhidden], which leaves them out.
   late List<String> _bar;
   DateTime? _barChanged;
   late LauncherSettings _settings;
@@ -309,13 +310,14 @@ class LauncherController extends ChangeNotifier {
 
   bool isHidden(AppEntry a) => _hidden.contains(a.key);
 
-  /// The quick launch bar's apps, left to right, ghosts included.
+  /// The quick launch bar's apps, left to right, ghosts included and apps
+  /// hidden on this phone left out.
   List<QuickBarItem> get quickBar {
-    final inputs = [_bar, _byKey, _localKeys, _remote];
+    final inputs = [_bar, _hidden, _byKey, _localKeys, _remote];
     final cached = _quickBarMemo;
     if (cached != null && _same(cached.$1, inputs)) return cached.$2;
     final items = List<QuickBarItem>.unmodifiable([
-      for (final key in _bar)
+      for (final key in _unhidden(_bar))
         if (_byKey[_barLocal(key)] case final app?)
           (key: key, app: app, label: app.label)
         else
@@ -354,18 +356,37 @@ class LauncherController extends ChangeNotifier {
   /// key once the app is installed.
   String _barLocal(String key) => _localKeys[key] ?? key;
 
-  bool isInQuickBar(AppEntry a) => _bar.any((k) => _barLocal(k) == a.key);
+  /// The entries of [bar] whose app is not hidden on this phone. A synced bar
+  /// is shared but hiding is per phone, so a newer bar from another phone may
+  /// bring back an app [setHidden] took out. Its entry stays in [_bar] and is
+  /// only left out wherever this phone reads the bar: that way this phone's
+  /// own changes do not take the app out of the other phones' bars, and
+  /// unhiding it shows it again.
+  List<String> _unhidden(List<String> bar) => [
+    for (final k in bar)
+      if (!_hidden.contains(_barLocal(k))) k,
+  ];
+
+  /// Where in [bar] an entry goes to show in slot [at] (null: after the last).
+  /// Hidden apps have no slot, so the two differ once [bar] holds one.
+  int _barIndex(List<String> bar, int? at) {
+    final shown = _unhidden(bar);
+    final slot = (at ?? shown.length).clamp(0, shown.length);
+    return slot < shown.length ? bar.indexOf(shown[slot]) : bar.length;
+  }
+
+  bool isInQuickBar(AppEntry a) => _unhidden(_bar).any((k) => _barLocal(k) == a.key);
 
   /// How many apps the bar holds: one per grid column.
   int get quickBarSlots => _cols > 0 ? _cols : 5;
 
-  bool get quickBarFull => _bar.length >= quickBarSlots;
+  bool get quickBarFull => _unhidden(_bar).length >= quickBarSlots;
 
   /// The bar entries that have a slot. With fewer columns than the bar has
   /// apps (the screen turned, or a column override lowered), the rest keep
   /// their place in the bar for when the room comes back, but meanwhile sit
   /// on the grid rather than vanishing from both.
-  Iterable<String> get _shownBar => _bar.length <= quickBarSlots ? _bar : _bar.take(quickBarSlots);
+  Iterable<String> get _shownBar => _unhidden(_bar).take(quickBarSlots);
 
   /// Apps the grid leaves out: removed from home, hidden, or in the bar.
   Set<String> get _offGrid => {
@@ -927,12 +948,13 @@ class LauncherController extends ChangeNotifier {
 
   /// Puts [app] into the quick launch bar at [at] (the end by default),
   /// shifting the apps from there on to the right, and takes it off the
-  /// grid. False when the bar is full.
+  /// grid. False when the bar is full or [app] is hidden: it would not show,
+  /// and a synced bar may already hold it (see [_unhidden]).
   bool addToQuickBar(AppEntry app, {int? at}) {
     if (isInQuickBar(app)) return true;
-    if (quickBarFull) return false;
+    if (isHidden(app) || quickBarFull) return false;
     final bar = [..._bar];
-    bar.insert((at ?? bar.length).clamp(0, bar.length), app.key);
+    bar.insert(_barIndex(bar, at), app.key);
     _setBar(bar);
     _slots = {
       for (final e in _slots.entries)
@@ -953,13 +975,14 @@ class LauncherController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Moves the bar entry [key] to position [to].
+  /// Moves the bar entry [key] to slot [to]. One that stays in its slot is no
+  /// change, so it does not reorder the bar around a hidden app's entry.
   void moveInQuickBar(String key, int to) {
-    final from = _bar.indexOf(key);
-    if (from < 0) return;
-    final bar = [..._bar]..removeAt(from);
-    bar.insert(to.clamp(0, bar.length), key);
-    if (listEquals(bar, _bar)) return;
+    final shown = _unhidden(_bar);
+    final from = shown.indexOf(key);
+    if (from < 0 || from == to.clamp(0, shown.length - 1)) return;
+    final bar = [..._bar]..remove(key);
+    bar.insert(_barIndex(bar, to), key);
     _setBar(bar);
     notifyListeners();
   }
@@ -972,9 +995,11 @@ class LauncherController extends ChangeNotifier {
   }
 
   void setHidden(AppEntry app, bool hide) {
-    hide ? _hidden.add(app.key) : _hidden.remove(app.key);
-    store.setHidden(_hidden);
+    // Out of the bar first: once hidden, the app no longer counts as in it.
     if (hide && isInQuickBar(app)) _setBar([..._bar.where((k) => _barLocal(k) != app.key)]);
+    // Replaced, not changed in place: [quickBar] is memoized by its identity.
+    _hidden = hide ? {..._hidden, app.key} : _hidden.difference({app.key});
+    store.setHidden(_hidden);
     if (hide) {
       _slots = {
         for (final e in _slots.entries)
@@ -1169,7 +1194,8 @@ class LauncherController extends ChangeNotifier {
     final adopted =
         remote.isNotEmpty && !store.metOtherPhones && !_settings.autoArrange && _adoptBusiestGrid(before, rows);
     if (remote.isNotEmpty) await store.setMetOtherPhones(true);
-    // A bar changed on another phone after this one's replaces it.
+    // A bar changed on another phone after this one's replaces it whole, also
+    // with apps hidden here, which [_unhidden] keeps from showing.
     final bar = syncBar ? newerBar(remote, _barChanged) : null;
     if (bar != null) _setBar([for (final k in bar.bar!) _localKeys[k] ?? k], changed: bar.barChanged);
     _place();

@@ -108,7 +108,9 @@ on, sync carries `bar` (sync keys) and `barChanged`; the newest change on
 any such phone replaces the bar there (`newerBar`); a phone that never
 changed its bar sends none. An entry for
 an app the phone lacks is kept as its sync key and drawn as a ghost; it
-turns into the app once installed.
+turns into the app once installed. An app hidden on a phone stays out of its
+bar also when a synced bar has it (`_unhidden`); the entry itself is kept, so
+the other phones keep the app and unhiding shows it.
 
 Each grid size keeps its own cells (`homeLayouts`, by `rowsxcols`):
 rotating the screen changes the size, and turning back brings back that

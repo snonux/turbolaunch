@@ -578,6 +578,49 @@ void main() {
     expect(a.c.quickBar, isEmpty);
   });
 
+  test('a synced quick bar leaves out an app hidden here; the other phone keeps it, unhiding shows it', () async {
+    var now = DateTime.utc(2026, 10, 17, 8);
+    DateTime clock() => now;
+    final mail = app('mail'), camera = app('camera'), notes = app('notes');
+    final a = await phone([mail, camera, notes], clock: clock);
+    final b = await phone([mail, camera, notes], clock: clock);
+    for (final p in [a, b]) {
+      p.c.updateSyncConfig(p.c.syncConfig.copyWith(quickBar: true));
+    }
+    List<String> bar(Phone p) => [for (final i in p.c.quickBar) i.label];
+    b.c.setHidden(camera, true);
+    now = now.add(const Duration(minutes: 5));
+    a.c.addToQuickBar(camera);
+    a.c.addToQuickBar(mail);
+    await syncAll();
+    expect(b.c.isHidden(camera), isTrue);
+    expect(bar(b), ['mail'], reason: 'hidden on B, also when the bar comes from A');
+    expect(b.c.isInQuickBar(camera), isFalse);
+    expect(b.c.addToQuickBar(camera), isFalse, reason: 'a hidden app cannot be added');
+
+    // Slots count the apps shown, and B's own changes leave A its camera.
+    now = now.add(const Duration(minutes: 5));
+    b.c.addToQuickBar(notes, at: 0);
+    expect(bar(b), ['notes', 'mail']);
+    expect(b.c.quickBarFull, isFalse, reason: 'the hidden app takes none of the three slots');
+    b.c.moveInQuickBar(notes.key, 1);
+    expect(bar(b), ['mail', 'notes']);
+    await syncAll();
+    expect(bar(a), ['camera', 'mail', 'notes']);
+
+    // Let go past the last app, notes stays put, also in A's order.
+    now = now.add(const Duration(minutes: 5));
+    a.c.moveInQuickBar(camera.key, 2);
+    await syncAll();
+    now = now.add(const Duration(minutes: 5));
+    b.c.moveInQuickBar(notes.key, 2);
+    await syncAll();
+    expect(bar(a), ['mail', 'notes', 'camera']);
+
+    b.c.setHidden(camera, false);
+    expect(bar(b), ['mail', 'notes', 'camera']);
+  });
+
   test('the quick bar holds one app per grid column and survives export and import', () async {
     final apps = [
       for (final n in ['a', 'b', 'c', 'd']) app(n),
